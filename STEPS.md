@@ -613,3 +613,377 @@ This MCP-based User Management Agent demonstrates a modern, scalable approach to
 
 The agent successfully bridges natural language interaction with structured database operations, providing a powerful yet intuitive interface for user management tasks.
 
+---
+
+---
+
+# 📡 MCP Transport Mechanisms: HTTP vs stdio
+
+## Overview
+
+The Model Context Protocol (MCP) supports multiple transport mechanisms for communication between clients and servers. This section explores the two primary transport types and their use cases.
+
+---
+
+## 🔄 Transport Types Comparison
+
+### **Streamable-HTTP Transport**
+
+**Location:** `agent/mcp_client.py` (original implementation)
+
+**Characteristics:**
+- Uses HTTP requests/responses for JSON-RPC communication
+- Server runs as a persistent web service (e.g., on localhost:8005)
+- Client connects via HTTP URLs
+- Suitable for long-running services with multiple clients
+
+**Architecture:**
+```
+┌──────────────┐      HTTP/JSON-RPC       ┌──────────────┐
+│  MCP Client  │ ────────────────────────▶│  MCP Server  │
+│              │                           │  (FastMCP)   │
+│  streamable  │ ◀──────────────────────── │              │
+│  http_client │      Responses            │  Port 8005   │
+└──────────────┘                           └──────────────┘
+        │                                         │
+        │                                         ▼
+        │                              ┌──────────────────┐
+        │                              │  User Service    │
+        │                              │  (HTTP API)      │
+        │                              └──────────────────┘
+        ▼
+┌──────────────┐
+│  Azure       │
+│  OpenAI      │
+└──────────────┘
+```
+
+**Use Cases:**
+- Microservices architecture
+- Multiple concurrent clients
+- Production environments with monitoring/logging
+- Services that need to scale horizontally
+- When server needs to run independently of clients
+
+**Example Connection:**
+```python
+from mcp.client.streamable_http import streamablehttp_client
+
+streams_context = streamablehttp_client("http://localhost:8005/mcp")
+read_stream, write_stream, _ = await streams_context.__aenter__()
+```
+
+---
+
+### **stdio Transport**
+
+**Location:** `agent/mcp_client_stdio.py` (stdio implementation)
+
+**Characteristics:**
+- Uses standard input/output streams for JSON-RPC communication
+- Server runs as a subprocess (e.g., Docker container)
+- Ideal for containerized or sandboxed MCP servers
+- Server lifecycle tied to client (starts/stops with connection)
+
+**Architecture:**
+```
+┌──────────────┐      stdio pipes        ┌──────────────┐
+│  MCP Client  │ ───────────────────────▶│Docker run    │
+│              │    stdin (JSON-RPC)     │--rm -i       │
+│  stdio_      │                         │              │
+│  client      │ ◀─────────────────────  │ mcp/         │
+│              │    stdout (responses)   │ duckduckgo   │
+└──────────────┘                         └──────────────┘
+        │                                        │
+        │                                        │
+        │                                   (Container
+        │                                    auto-stops
+        │                                    on exit)
+        ▼
+┌──────────────┐
+│  Azure       │
+│  OpenAI      │
+└──────────────┘
+```
+
+**Use Cases:**
+- Containerized MCP servers (Docker)
+- Sandboxed/isolated tool execution
+- Temporary tool sessions
+- Local development and testing
+- When security isolation is important
+- Public MCP servers (e.g., mcp/duckduckgo)
+
+**Example Connection:**
+```python
+from mcp import StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+server_params = StdioServerParameters(
+    command="docker",
+    args=["run", "--rm", "-i", "mcp/duckduckgo:latest"]
+)
+streams_context = stdio_client(server_params)
+read_stream, write_stream = await streams_context.__aenter__()
+```
+
+---
+
+## 🔧 Implementation: stdio Transport with Docker
+
+### **Step 1: MCPClientStdio Implementation**
+
+**File:** `agent/mcp_client_stdio.py`
+
+```python
+class MCPClientStdio:
+    """Handles MCP server connection via stdio transport"""
+    
+    def __init__(self, container_image: str = "mcp/duckduckgo:latest"):
+        self.container_image = container_image
+        self.session = None
+        self._streams_context = None
+        self._session_context = None
+    
+    async def __aenter__(self):
+        # Step 1: Define Docker container parameters
+        server_params = StdioServerParameters(
+            command="docker",
+            args=["run", "--rm", "-i", self.container_image],
+            env=None
+        )
+        
+        # Step 2: Create stdio streams context
+        self._streams_context = stdio_client(server_params)
+        
+        # Step 3: Start container and get streams
+        read_stream, write_stream = await self._streams_context.__aenter__()
+        
+        # Step 4-6: Session initialization (same as HTTP)
+        # ...
+        
+        return self
+```
+
+**Key Differences from HTTP:**
+1. **No URL:** Uses `StdioServerParameters` instead of URL string
+2. **Two streams:** Only returns `(read_stream, write_stream)`, no third value
+3. **Lifecycle:** Container starts on `__aenter__` and stops on `__aexit__`
+
+---
+
+### **Step 2: Application Flow with stdio**
+
+**File:** `agent/app_stdio.py`
+
+```python
+async def main():
+    # Connect to DuckDuckGo via Docker container
+    async with MCPClientStdio(container_image="mcp/duckduckgo:latest") as mcp_client:
+        
+        # Get tools (DuckDuckGo search tool)
+        tools = await mcp_client.get_tools()
+        
+        # Create DIAL client with tools
+        dial_client = DialClient(
+            api_key=API_KEY,
+            endpoint=DIAL_ENDPOINT,
+            tools=tools,
+            mcp_client=mcp_client
+        )
+        
+        # Chat loop (same as HTTP version)
+        while True:
+            user_input = input("You: ")
+            # ... process with LLM + tools ...
+    
+    # Container automatically stops here
+```
+
+---
+
+## 🐳 Docker Container Lifecycle
+
+### **Container Start (on `__aenter__`)**
+
+```bash
+# Executed automatically by stdio_client
+docker run --rm -i mcp/duckduckgo:latest
+
+Flags explained:
+  --rm    : Remove container after it stops (cleanup)
+  -i      : Keep stdin open for JSON-RPC communication
+  
+Container status: RUNNING
+Communication: Active via stdin/stdout pipes
+```
+
+**Verification:**
+```bash
+# While agent is running, check container
+docker ps --filter 'ancestor=mcp/duckduckgo:latest'
+
+# Output shows running container:
+CONTAINER ID   IMAGE                      STATUS
+abc123def456   mcp/duckduckgo:latest      Up 10 seconds
+```
+
+### **Container Stop (on `__aexit__`)**
+
+```bash
+# Automatically triggered when:
+# 1. User types 'exit'
+# 2. Context manager exits
+# 3. Error occurs
+
+Action: Close stdin/stdout streams
+Result: Container receives EOF and terminates
+Cleanup: Docker removes container (--rm flag)
+```
+
+**Post-Exit:**
+```bash
+docker ps --filter 'ancestor=mcp/duckduckgo:latest'
+# No containers found (container removed)
+```
+
+---
+
+## 📊 Transport Comparison Table
+
+| Feature | Streamable-HTTP | stdio (Docker) |
+|---------|----------------|----------------|
+| **Connection** | HTTP URL | Docker container command |
+| **Server Lifecycle** | Independent (persistent) | Tied to client (temporary) |
+| **Startup Time** | Instant (server pre-running) | ~1-3s (container startup) |
+| **Multiple Clients** | ✅ Supported | ❌ 1-to-1 relationship |
+| **Resource Usage** | Low (shared server) | Medium (per-client container) |
+| **Isolation** | Shared process | Full container isolation |
+| **Security** | Network-based auth | Process-level isolation |
+| **Best For** | Production services | Public/untrusted tools |
+| **Examples** | Custom MCP servers | mcp/duckduckgo, mcp/github |
+
+---
+
+## 🔐 Security Implications
+
+### **Streamable-HTTP:**
+- Server has full access to host system
+- Requires network security (firewalls, auth)
+- Shared resources between clients
+- Potential for injection attacks
+
+### **stdio (Docker):**
+- Container isolation limits damage
+- No network exposure required
+- Resource limits (CPU, memory, network)
+- Ephemeral (no persistent state)
+
+**Recommendation:** Use stdio for public/third-party MCP servers, HTTP for trusted internal services.
+
+---
+
+## 🚀 Real-World Example: DuckDuckGo Search
+
+### **Why stdio is Perfect for DuckDuckGo:**
+
+1. **Public Server:** Not controlled by you, needs isolation
+2. **No State:** Search results don't need persistence
+3. **Short Sessions:** Typical use is a few queries, then done
+4. **Resource Limits:** Don't want search to consume unlimited resources
+5. **Easy Distribution:** Docker image works everywhere
+
+### **Execution Flow:**
+
+```
+User: "Search for latest AI news"
+    ↓
+Agent determines tool needed: duckduckgo_search
+    ↓
+MCP Client sends JSON-RPC via stdin:
+    {
+      "method": "tools/call",
+      "params": {
+        "name": "duckduckgo_search",
+        "arguments": {"query": "latest AI news"}
+      }
+    }
+    ↓
+Container executes search internally
+    ↓
+MCP Server returns results via stdout:
+    {
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "Search results: 1. AI breakthroughs..."
+          }
+        ]
+      }
+    }
+    ↓
+Agent synthesizes and presents to user
+```
+
+---
+
+## 🔄 Converting Between Transports
+
+### **HTTP to stdio:**
+
+**Before (HTTP):**
+```python
+mcp_client = MCPClient(mcp_server_url="http://localhost:8005/mcp")
+```
+
+**After (stdio):**
+```python
+mcp_client = MCPClientStdio(container_image="mcp/duckduckgo:latest")
+```
+
+**Tool calling logic remains identical** - the abstraction works!
+
+---
+
+## 📝 Best Practices
+
+### **Choose Streamable-HTTP When:**
+- You control the MCP server
+- Multiple clients need to connect simultaneously
+- Server startup time matters
+- You need centralized logging/monitoring
+- Server state should persist between client connections
+
+### **Choose stdio When:**
+- Using third-party/public MCP servers
+- Security isolation is critical
+- Each session should be independent
+- Resource limits are important
+- You want automatic cleanup
+
+---
+
+## 🎯 Key Takeaways
+
+1. **MCP is Transport-Agnostic:** Same protocol, different delivery mechanisms
+2. **stdio Enables Docker:** Perfect for containerized, isolated tool execution
+3. **Lifecycle Matters:** stdio ties server lifecycle to client session
+4. **Security Trade-offs:** stdio provides better isolation, HTTP provides better performance
+5. **Use Case Determines Choice:** Internal tools → HTTP, Public tools → stdio
+
+The implementation of both transports demonstrates MCP's flexibility and the power of standardized protocols for AI agent tool calling.
+
+---
+
+## 🔗 Additional Resources
+
+- **MCP Specification:** Details on transport protocols
+- **Docker MCP Servers:** [https://github.com/orgs/modelcontextprotocol/packages](https://github.com/orgs/modelcontextprotocol/packages)
+- **FastMCP Documentation:** Server implementation guide
+- **stdio vs HTTP Performance:** Benchmarks and comparisons
+
+---
+
+**The MCP ecosystem supports both centralized services (HTTP) and distributed, containerized tools (stdio), providing flexibility for any agent architecture.**
+
