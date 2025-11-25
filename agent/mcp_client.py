@@ -23,14 +23,40 @@ class MCPClient:
         # 4. Call `await self._session_context.__aenter__()` and assign it to `self.session`
         # 5. Call `self.session.initialize()`, and print its result (to check capabilities of MCP server later)
         # 6. return self
-        raise NotImplementedError()
+        
+        # Step 1: Create streams context
+        self._streams_context = streamablehttp_client(self.mcp_server_url)
+        
+        # Step 2: Enter streams context and get read/write streams
+        read_stream, write_stream, _ = await self._streams_context.__aenter__()
+        
+        # Step 3: Create session context
+        self._session_context = ClientSession(read_stream, write_stream)
+        
+        # Step 4: Enter session context
+        self.session = await self._session_context.__aenter__()
+        
+        # Step 5: Initialize session and print capabilities
+        init_result = await self.session.initialize()
+        print(f"🔗 Connected to MCP Server: {self.mcp_server_url}")
+        print(f"📋 Server Capabilities: {init_result}")
+        
+        # Step 6: Return self
+        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         #TODO:
         # This is shutdown method.
         # If session is present and session context is present as well then shutdown the session context (__aexit__ method with params)
         # If streams context is present then shutdown the streams context (__aexit__ method with params)
-        raise NotImplementedError()
+        
+        # Shutdown session context if present
+        if self.session and self._session_context:
+            await self._session_context.__aexit__(exc_type, exc_val, exc_tb)
+        
+        # Shutdown streams context if present
+        if self._streams_context:
+            await self._streams_context.__aexit__(exc_type, exc_val, exc_tb)
 
     async def get_tools(self) -> list[dict[str, Any]]:
         """Get available tools from MCP server"""
@@ -40,7 +66,24 @@ class MCPClient:
         # 1. Call `await self.session.list_tools()` and assign to `tools`
         # 2. Return list with dicts with tool schemas. It should be provided according to DIAL specification
         #    https://dialx.ai/dial_api#operation/sendChatCompletionRequest (request -> tools)
-        raise NotImplementedError()
+        
+        # Step 1: Get tools from MCP server
+        tools_response = await self.session.list_tools()
+        
+        # Step 2: Convert MCP tools to DIAL API format
+        dial_tools = []
+        for tool in tools_response.tools:
+            dial_tool = {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description or "",
+                    "parameters": tool.inputSchema
+                }
+            }
+            dial_tools.append(dial_tool)
+        
+        return dial_tools
 
     async def call_tool(self, tool_name: str, tool_args: dict[str, Any]) -> Any:
         """Call a specific tool on the MCP server"""
@@ -53,7 +96,21 @@ class MCPClient:
         # 3. print(f"    ⚙️: {content}\n")
         # 4. If `isinstance(content, TextContent)` -> return content.text
         #    else -> return content
-        raise NotImplementedError()
+        
+        # Step 1: Call the tool
+        tool_result: CallToolResult = await self.session.call_tool(tool_name, tool_args)
+        
+        # Step 2: Get first content item
+        content = tool_result.content[0]
+        
+        # Step 3: Print tool execution
+        print(f"    ⚙️: {content}\n")
+        
+        # Step 4: Return appropriate content
+        if isinstance(content, TextContent):
+            return content.text
+        else:
+            return content
 
     async def get_resources(self) -> list[Resource]:
         """Get available resources from MCP server"""
@@ -62,7 +119,13 @@ class MCPClient:
         #TODO:
         # Wrap into try/except (not all MCP servers have resources), get `list_resources` (it is async) and resources
         # from it. In case of error print error and return an empty array
-        raise NotImplementedError()
+        
+        try:
+            resources_response = await self.session.list_resources()
+            return resources_response.resources
+        except Exception as e:
+            print(f"⚠️  MCP server does not support resources: {e}")
+            return []
 
     async def get_resource(self, uri: AnyUrl) -> str:
         """Get specific resource content"""
@@ -77,7 +140,20 @@ class MCPClient:
         # ---
         # Optional: Later on in app.py you can try to fetch resource and print it (in our case it is image/png provided
         # as bytes, but you can return on the server side some dict just to check how resources are looks like).
-        raise NotImplementedError()
+        
+        # Step 1: Get resource by URI
+        resource_response: ReadResourceResult = await self.session.read_resource(uri)
+        
+        # Step 2: Get first content item
+        content = resource_response.contents[0]
+        
+        # Step 3: Return appropriate content type
+        if isinstance(content, TextResourceContents):
+            return content.text
+        elif isinstance(content, BlobResourceContents):
+            return content.blob
+        else:
+            return str(content)
 
     async def get_prompts(self) -> list[Prompt]:
         """Get available prompts from MCP server"""
@@ -86,7 +162,13 @@ class MCPClient:
         #TODO:
         # Wrap into try/except (not all MCP servers have prompts), get `list_prompts` (it is async) and prompts
         # from it. In case of error print error and return an empty array
-        raise NotImplementedError()
+        
+        try:
+            prompts_response = await self.session.list_prompts()
+            return prompts_response.prompts
+        except Exception as e:
+            print(f"⚠️  MCP server does not support prompts: {e}")
+            return []
 
     async def get_prompt(self, name: str) -> str:
         """Get specific prompt content"""
@@ -101,4 +183,20 @@ class MCPClient:
         #       - if `message` has attribute 'content' and is instance of `str` then concat `combined_content` with
         #          with `message.content + "\n"`
         # 4. Return `combined_content`
-        raise NotImplementedError()
+        
+        # Step 1: Get prompt by name
+        prompt_response: GetPromptResult = await self.session.get_prompt(name)
+        
+        # Step 2: Initialize combined content
+        combined_content = ""
+        
+        # Step 3: Iterate through messages
+        for message in prompt_response.messages:
+            if hasattr(message, 'content'):
+                if isinstance(message.content, TextContent):
+                    combined_content += message.content.text + "\n"
+                elif isinstance(message.content, str):
+                    combined_content += message.content + "\n"
+        
+        # Step 4: Return combined content
+        return combined_content

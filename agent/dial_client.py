@@ -88,4 +88,35 @@ class DialClient:
         # 2. Get tool name and tool arguments (arguments is a JSON, don't forget about that)
         # 3. Wrap into try/except block and call mcp_client tool call. If succeed then add tool message (don't forget
         #    about tool call id), otherwise add tool message with error message (it kind of fallback strategy).
-        raise NotImplementedError()
+        
+        # Step 1: Iterate through tool calls
+        for tool_call in ai_message.tool_calls:
+            # Step 2: Get tool name and arguments
+            tool_call_id = tool_call["id"]
+            tool_name = tool_call["function"]["name"]
+            tool_args = json.loads(tool_call["function"]["arguments"])
+            
+            print(f"🔧 Calling tool: {tool_name}")
+            
+            # Step 3: Execute tool with error handling
+            try:
+                tool_result = await self.mcp_client.call_tool(tool_name, tool_args)
+                
+                # Add successful tool message
+                messages.append(Message(
+                    role=Role.TOOL,
+                    name=tool_name,
+                    tool_call_id=tool_call_id,
+                    content=str(tool_result)
+                ))
+            except Exception as e:
+                # Add error message as fallback
+                error_message = f"Error executing tool {tool_name}: {str(e)}"
+                print(f"❌ {error_message}")
+                
+                messages.append(Message(
+                    role=Role.TOOL,
+                    name=tool_name,
+                    tool_call_id=tool_call_id,
+                    content=error_message
+                ))
